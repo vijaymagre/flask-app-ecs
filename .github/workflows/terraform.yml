@@ -12,8 +12,9 @@ on:
       - .github/workflows/terraform.yml
   workflow_dispatch:
 
+# PR plans don't take the state lock, so they get their own group and never displace a pending apply.
 concurrency:
-  group: terraform-eks
+  group: terraform-eks-${{ github.event_name == 'pull_request' && github.ref || 'apply' }}
   cancel-in-progress: false
 
 env:
