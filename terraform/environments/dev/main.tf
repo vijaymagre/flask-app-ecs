@@ -53,10 +53,11 @@ module "node_groups" {
   source   = "../../modules/node-group"
   for_each = var.node_groups
 
-  cluster_name    = module.eks.cluster_name
-  node_group_name = each.key
-  node_role_arn   = module.iam.node_role_arn
-  subnet_ids      = module.vpc.private_subnet_ids
+  cluster_name       = module.eks.cluster_name
+  node_group_name    = each.key
+  node_role_arn      = module.iam.node_role_arn
+  subnet_ids         = module.vpc.private_subnet_ids
+  kubernetes_version = module.eks.cluster_version
 
   instance_types = each.value.instance_types
   capacity_type  = each.value.capacity_type
