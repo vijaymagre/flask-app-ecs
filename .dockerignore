@@ -1,6 +1,40 @@
+# VCS / CI / infrastructure
 .git
+.gitignore
 .github
 terraform
 k8s
+
+# Python artifacts
 **/__pycache__
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Tests and dev-only files
+tests/
+requirements-dev.txt
+pytest.ini
+
+# Docker / docs
+Dockerfile*
+.dockerignore
 *.md
+
+# Secrets and local config
+.env
+.env.*
+*.pem
+*.key
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store

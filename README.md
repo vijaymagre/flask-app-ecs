@@ -7,10 +7,11 @@ Simple Flask app, packaged as a Docker image and deployed to Amazon EKS with Ter
 | Path | What it is |
 | --- | --- |
 | `app.py`, `run.py`, `Dockerfile` | Flask app; the image runs gunicorn as a non-root user on port 8080 |
+| `tests/`, `pytest.ini`, `requirements-dev.txt` | pytest unit tests and dev dependencies |
+| `.github/workflows/ci.yml` | PRs/main: unit tests, build + smoke-test image, validate manifests, `terraform fmt/validate` |
 | `terraform/bootstrap` | One-time stack: S3 state bucket, GitHub OIDC provider, IAM roles for CI/CD |
 | `terraform/eks` | VPC (3 AZs, public/private subnets, NAT), EKS cluster + managed node group, ECR repo, app namespace |
 | `k8s/` | Kustomize manifests: Deployment, LoadBalancer Service (NLB), PodDisruptionBudget |
-| `.github/workflows/ci.yml` | PRs/main: build + smoke-test image, validate manifests, `terraform fmt/validate` |
 | `.github/workflows/terraform.yml` | PRs: `terraform plan` (read-only role). `main`: `terraform apply` |
 | `.github/workflows/deploy.yml` | `main`: build, push to ECR (tag = commit SHA), `kubectl apply -k`, wait for rollout |
 
@@ -64,13 +65,45 @@ terraform init -backend-config=backend.hcl
 terraform plan
 ```
 
+## Endpoints
+
+| Method | Path      | Response                             |
+|--------|-----------|--------------------------------------|
+| GET    | `/`       | `200` – welcome message (plain text) |
+| GET    | `/health` | `200` – `{"status": "ok"}` (JSON), used by the Docker `HEALTHCHECK` and Kubernetes probes |
+
 ## Run the app locally
 
 ```bash
-docker build -t flask-app .
-docker run --rm -p 8080:8080 flask-app
-curl localhost:8080/health
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements-dev.txt   # runtime deps + pytest
+
+python run.py                         # Flask dev server on http://localhost:8080
+curl -i localhost:8080/health
 ```
+
+`run.py` reads `HOST` (default `0.0.0.0`), `PORT` (default `8080`) and `FLASK_DEBUG` (`1` enables debug mode; never in production).
+
+## Run the tests
+
+```bash
+source .venv/bin/activate
+pytest -v
+```
+
+Tests live in `tests/test_app.py` and use Flask's test client (no server needed). CI runs them on every PR.
+
+## Build and run with Docker
+
+```bash
+docker build -t flask-app .
+docker run --rm -d --name flask-app -p 8080:8080 flask-app
+curl -i localhost:8080/health
+docker inspect --format '{{.State.Health.Status}}' flask-app   # -> healthy
+```
+
+The image is a multi-stage build on `python:3.12-slim`: dependencies are installed into a virtualenv in the builder stage, and the runtime stage contains only that virtualenv and `app.py`. It runs gunicorn as UID `10001` on port `8080` (override with `-e PORT=...`, workers with `-e GUNICORN_WORKERS=...`) and defines a `HEALTHCHECK` against `/health`.
 
 ## Cost and teardown
 
