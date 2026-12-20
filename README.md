@@ -36,7 +36,7 @@ Prerequisites: Terraform >= 1.10, AWS CLI, an AWS account with admin credentials
    ```
 
    This sets the repo variables `AWS_REGION`, `TF_STATE_BUCKET`, `AWS_TF_PLAN_ROLE_ARN`, `AWS_TF_APPLY_ROLE_ARN`, `AWS_DEPLOY_ROLE_ARN`.
-   Keep `terraform.tfstate` from this directory somewhere safe.
+   Keep `terraform.tfstate` from this directory somewhere safe. Until these variables exist, the AWS jobs (plan, apply, deploy) are skipped.
 
 2. **Create the `production` environment** in GitHub (Settings → Environments). Add required reviewers if you want a manual approval before every apply/deploy.
 
