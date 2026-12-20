@@ -22,7 +22,7 @@ ENV PYTHONUNBUFFERED=1
 ENV PYTHONPATH="/app/deps"
 
 # Expose the application port
-EXPOSE 8000
+EXPOSE 8080
 
 # Run the application
 CMD ["run.py"]

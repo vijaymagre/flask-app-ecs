@@ -1,62 +1,89 @@
 # flask-app-ecs
 
-Simple Flask app to be run on AWS ECS, packaged as a production-ready Docker image.
+Simple Flask app, packaged as a Docker image and deployed to Amazon EKS with Terraform and GitHub Actions.
+
+## Layout
+
+| Path | What it is |
+| --- | --- |
+| `app.py`, `run.py`, `Dockerfile` | Flask app; the image runs gunicorn as a non-root user on port 8080 |
+| `tests/`, `pytest.ini`, `requirements-dev.txt` | pytest unit tests and dev dependencies |
+| `.github/workflows/ci.yml` | PRs/main: unit tests, build + smoke-test image, validate manifests, `terraform fmt/validate` |
+| `terraform/bootstrap` | One-time stack: S3 state bucket, GitHub OIDC provider, IAM roles for CI/CD |
+| `terraform/eks` | VPC (3 AZs, public/private subnets, NAT), EKS cluster + managed node group, ECR repo, app namespace |
+| `k8s/` | Kustomize manifests: Deployment, LoadBalancer Service (NLB), PodDisruptionBudget |
+| `.github/workflows/terraform.yml` | PRs: `terraform plan` (read-only role). `main`: `terraform apply` |
+| `.github/workflows/deploy.yml` | `main`: build, push to ECR (tag = commit SHA), `kubectl apply -k`, wait for rollout |
+
+GitHub Actions authenticates to AWS with OIDC; there are no long-lived AWS keys.
+
+| Role | Assumable from | AWS permissions | Kubernetes access |
+| --- | --- | --- | --- |
+| `flask-app-github-terraform-plan` | pull requests | `ReadOnlyAccess` + state bucket | cluster view |
+| `flask-app-github-terraform-apply` | `production` environment | `AdministratorAccess` | cluster admin |
+| `flask-app-github-deploy` | `production` environment | ECR push, `eks:DescribeCluster` | edit in `flask-app` namespace |
+
+## Setup
+
+Prerequisites: Terraform >= 1.10, AWS CLI, an AWS account with admin credentials, `gh` CLI.
+
+1. **Bootstrap** (once, from your machine, local state):
+
+   ```bash
+   cd terraform/bootstrap
+   terraform init
+   terraform apply            # set -var create_github_oidc_provider=false if the account already has it
+   terraform output -raw github_variables_commands | bash
+   ```
+
+   This sets the repo variables `AWS_REGION`, `TF_STATE_BUCKET`, `AWS_TF_PLAN_ROLE_ARN`, `AWS_TF_APPLY_ROLE_ARN`, `AWS_DEPLOY_ROLE_ARN`.
+   Keep `terraform.tfstate` from this directory somewhere safe. Until these variables exist, the AWS jobs (plan, apply, deploy) are skipped.
+
+   The same commands create the `production` environment and restrict it to the `main` branch. This matters: the apply and deploy roles trust any job running in `production`, so the branch restriction is what stops other branches from assuming them.
+
+2. **Optional:** in Settings → Environments → `production`, add required reviewers to get a manual approval before every apply/deploy.
+
+3. **Merge to `main`.** The Terraform workflow creates the VPC, EKS cluster (~15 min) and ECR repo. When it succeeds the Deploy workflow builds the image, pushes it to ECR and rolls it out. The app URL (NLB hostname) is printed in the Deploy job summary.
+
+   The first Deploy triggered directly by the push fails because the cluster doesn't exist yet; the run triggered after Terraform finishes succeeds.
+
+### Access the cluster from your machine
+
+Add your IAM ARN to `cluster_admin_principal_arns` in `terraform/eks` (via a PR), then:
+
+```bash
+aws eks update-kubeconfig --region ap-south-1 --name flask-app
+kubectl -n flask-app get pods,svc
+```
+
+### Run Terraform locally
+
+```bash
+cd terraform/eks
+cp backend.hcl.example backend.hcl   # fill in the bucket name from the bootstrap output
+terraform init -backend-config=backend.hcl
+terraform plan
+```
 
 ## Endpoints
 
-| Method | Path      | Response                                  |
-|--------|-----------|-------------------------------------------|
-| GET    | `/`       | `200` – welcome message (plain text)      |
-| GET    | `/health` | `200` – `{"status": "ok"}` (JSON)         |
+| Method | Path      | Response                             |
+|--------|-----------|--------------------------------------|
+| GET    | `/`       | `200` – welcome message (plain text) |
+| GET    | `/health` | `200` – `{"status": "ok"}` (JSON), used by the Docker `HEALTHCHECK` and Kubernetes probes |
 
-`/health` is intended for load balancer / ECS / Docker health checks.
-
-## Project layout
-
-```
-.
-├── app.py                 # Flask application (routes: /, /health)
-├── run.py                 # Local development entrypoint (Flask dev server)
-├── requirements.txt       # Runtime dependencies (Flask, Werkzeug, gunicorn)
-├── requirements-dev.txt   # Dev/test dependencies (runtime + pytest)
-├── pytest.ini             # pytest configuration
-├── tests/
-│   └── test_app.py        # Unit tests
-├── Dockerfile             # Production image (multi-stage, non-root, gunicorn, HEALTHCHECK)
-├── Dockerfile-multi       # Alternative distroless image (runs the dev server via run.py)
-└── .dockerignore          # Files excluded from the Docker build context
-```
-
-## Prerequisites
-
-- Python 3.10+
-- Docker (optional, for container builds)
-
-## Run locally
+## Run the app locally
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -r requirements-dev.txt
+pip install -r requirements-dev.txt   # runtime deps + pytest
 
-python run.py            # serves on http://localhost:8000
+python run.py                         # Flask dev server on http://localhost:8080
+curl -i localhost:8080/health
 ```
 
-Configuration via environment variables (all optional):
-
-| Variable      | Default   | Description                              |
-|---------------|-----------|------------------------------------------|
-| `HOST`        | `0.0.0.0` | Bind address for `run.py`                 |
-| `PORT`        | `8000`    | Listening port (`run.py` and Docker image) |
-| `FLASK_DEBUG` | `0`       | Set to `1` to enable debug mode locally. Never enable in production. |
-| `GUNICORN_WORKERS` | `2`  | Number of gunicorn workers (Docker image only) |
-
-Check it:
-
-```bash
-curl http://localhost:8000/
-curl -i http://localhost:8000/health
-```
+`run.py` reads `HOST` (default `0.0.0.0`), `PORT` (default `8080`) and `FLASK_DEBUG` (`1` enables debug mode; never in production).
 
 ## Run the tests
 
@@ -65,26 +92,26 @@ source .venv/bin/activate
 pytest -v
 ```
 
+Tests live in `tests/test_app.py` and use Flask's test client (no server needed). CI runs them on every PR.
+
 ## Build and run with Docker
 
 ```bash
-docker build -t flask-app-ecs .
-docker run -d --name flask-app-ecs -p 8000:8000 flask-app-ecs
-
-curl -i http://localhost:8000/health
-docker inspect --format '{{.State.Health.Status}}' flask-app-ecs   # -> healthy
+docker build -t flask-app .
+docker run --rm -d --name flask-app -p 8080:8080 flask-app
+curl -i localhost:8080/health
+docker inspect --format '{{.State.Health.Status}}' flask-app   # -> healthy
 ```
 
-The image:
+The image is a multi-stage build on `python:3.12-slim`: dependencies are installed into a virtualenv in the builder stage, and the runtime stage contains only that virtualenv and `app.py`. It runs gunicorn as UID `10001` on port `8080` (override with `-e PORT=...`, workers with `-e GUNICORN_WORKERS=...`) and defines a `HEALTHCHECK` against `/health`.
 
-- uses a multi-stage build on `python:3.12-slim` (dependencies installed in a virtualenv in the builder stage),
-- runs as an unprivileged `app` user,
-- serves the app with **gunicorn** (not the Flask dev server),
-- defines a Docker `HEALTHCHECK` against `/health`,
-- listens on port `8000` (override with `-e PORT=...`).
+## Cost and teardown
 
-## Deploying to ECS
+The defaults (EKS control plane, 2 × t3.medium, 1 NAT gateway, 1 NLB) cost roughly USD 200/month. To remove everything:
 
-- Container port: `8000`
-- Health check path for the ALB target group: `/health` (expects HTTP `200`)
-- Do not bake secrets into the image; pass them via ECS task definition secrets (AWS Secrets Manager / SSM Parameter Store).
+```bash
+kubectl delete -k k8s                 # deletes the load balancer first
+cd terraform/eks && terraform destroy
+```
+
+The bootstrap stack's state bucket has `prevent_destroy` set; remove it from `terraform/bootstrap/main.tf` before destroying that stack.

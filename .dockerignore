@@ -1,9 +1,12 @@
-# VCS
+# VCS / CI / infrastructure
 .git
 .gitignore
+.github
+terraform
+k8s
 
 # Python artifacts
-__pycache__/
+**/__pycache__
 *.py[cod]
 *.egg-info/
 .pytest_cache/
@@ -23,7 +26,7 @@ pytest.ini
 # Docker / docs
 Dockerfile*
 .dockerignore
-README.md
+*.md
 
 # Secrets and local config
 .env
