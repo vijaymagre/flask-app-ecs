@@ -1,0 +1,19 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: flask-app
+
+labels:
+  - pairs:
+      app.kubernetes.io/name: flask-app
+    includeSelectors: true
+
+resources:
+  - deployment.yaml
+  - service.yaml
+  - pdb.yaml
+
+# CI replaces this with the ECR image built for the commit.
+images:
+  - name: flask-app
+    newTag: latest

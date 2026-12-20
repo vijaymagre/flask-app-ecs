@@ -1,0 +1,87 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - app.py
+      - run.py
+      - requirements.txt
+      - Dockerfile
+      - k8s/**
+      - .github/workflows/deploy.yml
+  workflow_run:
+    workflows: [Terraform]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+env:
+  CLUSTER_NAME: flask-app
+  ECR_REPOSITORY: flask-app
+  NAMESPACE: flask-app
+
+jobs:
+  deploy:
+    name: Build, push and deploy to EKS
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Log in to Amazon ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and push image
+        id: image
+        env:
+          IMAGE: ${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}
+          TAG: ${{ github.event.workflow_run.head_sha || github.sha }}
+        run: |
+          if aws ecr describe-images --repository-name "$ECR_REPOSITORY" --image-ids imageTag="$TAG" >/dev/null 2>&1; then
+            echo "Image $IMAGE:$TAG already exists, skipping build"
+          else
+            docker build -t "$IMAGE:$TAG" .
+            docker push "$IMAGE:$TAG"
+          fi
+          echo "ref=$IMAGE:$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Configure kubectl
+        run: aws eks update-kubeconfig --name "$CLUSTER_NAME" --region "${{ vars.AWS_REGION }}"
+
+      - name: Install kustomize
+        run: |
+          curl -fsSL https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2Fv5.5.0/kustomize_v5.5.0_linux_amd64.tar.gz \
+            | sudo tar xz -C /usr/local/bin kustomize
+
+      - name: Deploy
+        working-directory: k8s
+        run: |
+          kustomize edit set image "flask-app=${{ steps.image.outputs.ref }}"
+          kubectl apply -k .
+          kubectl -n "$NAMESPACE" rollout status deployment/flask-app --timeout=5m
+
+      - name: Show endpoint
+        run: |
+          for i in $(seq 1 30); do
+            host=$(kubectl -n "$NAMESPACE" get svc flask-app -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
+            [ -n "$host" ] && break
+            sleep 10
+          done
+          echo "Application URL: http://${host:-<pending>}" | tee -a "$GITHUB_STEP_SUMMARY"
