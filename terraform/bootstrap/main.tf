@@ -104,19 +104,20 @@ data "aws_iam_policy_document" "trust_environment" {
   }
 }
 
-data "aws_iam_policy_document" "state_access" {
+# Read-only: PR plans run with -lock=false and must not be able to modify state.
+data "aws_iam_policy_document" "state_read" {
   statement {
     actions   = ["s3:ListBucket"]
     resources = [aws_s3_bucket.tfstate.arn]
   }
 
   statement {
-    actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
+    actions   = ["s3:GetObject"]
     resources = ["${aws_s3_bucket.tfstate.arn}/*"]
   }
 }
 
-# Terraform plan on pull requests: read-only AWS access + state lock.
+# Terraform plan on pull requests: read-only AWS access + state read.
 resource "aws_iam_role" "terraform_plan" {
   name               = "${var.project_name}-github-terraform-plan"
   assume_role_policy = data.aws_iam_policy_document.trust_pull_request.json
@@ -130,7 +131,7 @@ resource "aws_iam_role_policy_attachment" "terraform_plan_readonly" {
 resource "aws_iam_role_policy" "terraform_plan_state" {
   name   = "terraform-state"
   role   = aws_iam_role.terraform_plan.id
-  policy = data.aws_iam_policy_document.state_access.json
+  policy = data.aws_iam_policy_document.state_read.json
 }
 
 # Terraform apply from the protected GitHub environment.
