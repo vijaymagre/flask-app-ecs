@@ -38,7 +38,9 @@ Prerequisites: Terraform >= 1.10, AWS CLI, an AWS account with admin credentials
    This sets the repo variables `AWS_REGION`, `TF_STATE_BUCKET`, `AWS_TF_PLAN_ROLE_ARN`, `AWS_TF_APPLY_ROLE_ARN`, `AWS_DEPLOY_ROLE_ARN`.
    Keep `terraform.tfstate` from this directory somewhere safe. Until these variables exist, the AWS jobs (plan, apply, deploy) are skipped.
 
-2. **Create the `production` environment** in GitHub (Settings → Environments). Add required reviewers if you want a manual approval before every apply/deploy.
+   The same commands create the `production` environment and restrict it to the `main` branch. This matters: the apply and deploy roles trust any job running in `production`, so the branch restriction is what stops other branches from assuming them.
+
+2. **Optional:** in Settings → Environments → `production`, add required reviewers to get a manual approval before every apply/deploy.
 
 3. **Merge to `main`.** The Terraform workflow creates the VPC, EKS cluster (~15 min) and ECR repo. When it succeeds the Deploy workflow builds the image, pushes it to ECR and rolls it out. The app URL (NLB hostname) is printed in the Deploy job summary.
 
